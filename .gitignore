@@ -1,0 +1,21 @@
+# Gradle & Kotlin
+.gradle/
+.kotlin/
+build/
+app/build/
+
+# Android local config & signing
+local.properties
+keystore.properties
+*.keystore
+*.jks
+*.apk
+*.aab
+
+# IDE & OS
+.idea/
+*.iml
+.DS_Store
+
+# Website deployment assets (kept local)
+website/

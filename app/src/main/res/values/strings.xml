@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">腕守卫</string>
+    <string name="notification_listener_label">腕守卫·后台保活监听守护</string>
+    <string name="accessibility_service_label">腕守卫·防杀无障碍守护</string>
+    <string name="accessibility_service_description">仅用于配合系统服务级保活，防止后台监控进程在锁屏或深度休眠时被系统回收，不读取也不上传任何屏幕内容。</string>
+</resources>
