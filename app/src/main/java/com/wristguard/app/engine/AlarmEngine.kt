@@ -7,6 +7,7 @@ import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
 import android.media.AudioAttributes
 import android.media.AudioDeviceInfo
+import android.media.AudioFocusRequest
 import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioTrack
@@ -21,6 +22,8 @@ import android.os.Vibrator
 import android.os.VibratorManager
 import android.speech.tts.TextToSpeech
 import com.wristguard.app.data.AudioSourceType
+import com.wristguard.app.data.CaseAlertMode
+import com.wristguard.app.data.ClosedCaseAlertMode
 import com.wristguard.app.data.EventLogRepository
 import com.wristguard.app.data.GuardSettings
 import com.wristguard.app.data.GuardStateHolder
@@ -57,6 +60,9 @@ class AlarmEngine(
     private var flashJob: Job? = null
     private var timeoutJob: Job? = null
     private var wakeLock: PowerManager.WakeLock? = null
+    private var caseReminderJob: Job? = null
+    private var caseTts: TextToSpeech? = null
+    private var caseFocusRequest: AudioFocusRequest? = null
 
     private var savedAlarmVolume: Int? = null
     private var savedRingerMode: Int? = null
@@ -218,6 +224,255 @@ class AlarmEngine(
                 delay(70)
                 playShortToneBurst(freqHz = 2349.0, durationMs = 170, volumeScale = 0.6f)
             }
+        }
+    }
+
+    /**
+     * In-ear Bluetooth reminder for missing earbud charging case:
+     * Uses USAGE_ASSISTANCE_NAVIGATION_GUIDANCE + AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK so audio routes
+     * directly into connected Bluetooth earbuds while smoothly ducking background music (no speaker blast).
+     */
+    fun triggerEarbudCaseReminder(
+        earbudName: String,
+        detail: String,
+        settings: GuardSettings,
+        isTest: Boolean = false
+    ) {
+        if (settings.caseAlertMode == CaseAlertMode.FULL_SPEAKER_ALARM && !isTest) {
+            triggerAlarm(
+                deviceAddress = "CASE_GUARD",
+                deviceName = "$earbudName · 耳机盒",
+                reason = detail,
+                settings = settings,
+                isTest = false,
+                isRssiTrigger = true
+            )
+            return
+        }
+
+        eventLogRepository.add(
+            LogCategory.CASE_GUARD,
+            if (isTest) "试听耳机盒遗落语音提醒" else "触发耳机盒遗落提醒：$earbudName",
+            detail
+        )
+
+        GuardNotificationHelper.showEarbudCaseAlertNotification(
+            context = context,
+            title = if (isTest) "耳机盒提醒试听" else "⚠️ 未检测到耳机盒！",
+            detail = detail
+        )
+
+        val vibrator = getVibrator()
+        if (settings.enableVibration) {
+            runCatching {
+                val pattern = if (settings.caseAlertMode == CaseAlertMode.EARBUD_TTS_AND_POPUP) {
+                    longArrayOf(0, 450, 180, 450, 180, 550)
+                } else {
+                    longArrayOf(0, 180, 100, 220)
+                }
+                vibrator?.vibrate(VibrationEffect.createWaveform(pattern, -1))
+            }
+        }
+
+        if (settings.caseAlertMode == CaseAlertMode.EARBUD_TTS_AND_POPUP && !isTest) {
+            val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+            runCatching {
+                @Suppress("DEPRECATION")
+                val wl = pm?.newWakeLock(
+                    PowerManager.SCREEN_BRIGHT_WAKE_LOCK or PowerManager.ACQUIRE_CAUSES_WAKEUP,
+                    "JiShouWei::CaseAlertWake"
+                )
+                wl?.acquire(6_000L)
+            }
+            launchLockScreenActivity(
+                deviceName = "$earbudName · 耳机盒疑似遗落",
+                reason = detail,
+                isTest = false
+            )
+        }
+
+        stopEarbudCaseReminder(cancelNotification = false)
+
+        val speakText = settings.caseAlertTtsText.ifBlank { "注意，未检测到您的耳机盒，请检查是否忘带！" }
+        val repeatCount = if (isTest) 1 else settings.caseAlertRepeatCount.coerceIn(1, 5)
+        val attrs = AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+            .build()
+
+        val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+        val focusReq = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+            .setAudioAttributes(attrs)
+            .setAcceptsDelayedFocusGain(false)
+            .setWillPauseWhenDucked(false)
+            .build()
+        caseFocusRequest = focusReq
+        runCatching { am?.requestAudioFocus(focusReq) }
+
+        caseTts = TextToSpeech(context) { status ->
+            caseReminderJob?.cancel()
+            caseReminderJob = scope.launch {
+                try {
+                    // Pleasant dual-chime routed over Bluetooth media/guidance stream into earbuds
+                    playGuidanceToneBurst(freqHz = 880.0, durationMs = 140, volumeScale = 0.50f, attrs = attrs)
+                    delay(70)
+                    playGuidanceToneBurst(freqHz = 1174.66, durationMs = 180, volumeScale = 0.55f, attrs = attrs)
+                    delay(140)
+
+                    if (status == TextToSpeech.SUCCESS) {
+                        val engine = caseTts
+                        if (engine != null) {
+                            engine.setAudioAttributes(attrs)
+                            engine.language = Locale.SIMPLIFIED_CHINESE
+                            engine.setSpeechRate(1.08f)
+                            val params = Bundle().apply {
+                                putInt(TextToSpeech.Engine.KEY_PARAM_STREAM, AudioManager.STREAM_MUSIC)
+                                putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1.0f)
+                            }
+                            for (i in 1..repeatCount) {
+                                if (!isActive) break
+                                engine.speak(
+                                    speakText,
+                                    TextToSpeech.QUEUE_FLUSH,
+                                    params,
+                                    "case_tts_${System.currentTimeMillis()}_$i"
+                                )
+                                delay(3_600L)
+                            }
+                        }
+                    } else {
+                        // Fallback soft triple chime if TTS engine is unavailable
+                        for (i in 1..2) {
+                            if (!isActive) break
+                            playGuidanceToneBurst(freqHz = 1318.5, durationMs = 200, volumeScale = 0.58f, attrs = attrs)
+                            delay(250)
+                        }
+                    }
+                } finally {
+                    delay(400)
+                    runCatching { caseFocusRequest?.let { am?.abandonAudioFocusRequest(it) } }
+                    caseFocusRequest = null
+                    runCatching { caseTts?.shutdown() }
+                    caseTts = null
+                }
+            }
+        }
+    }
+
+    fun stopEarbudCaseReminder(cancelNotification: Boolean = true) {
+        caseReminderJob?.cancel()
+        caseReminderJob = null
+        runCatching {
+            caseTts?.stop()
+            caseTts?.shutdown()
+        }
+        caseTts = null
+        val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+        runCatching { caseFocusRequest?.let { am?.abandonAudioFocusRequest(it) } }
+        caseFocusRequest = null
+        if (cancelNotification) {
+            GuardNotificationHelper.cancelEarbudCaseAlertNotification(context)
+        }
+    }
+
+    /**
+     * Phone-side reminder for whole-case anti-lost when earbuds are inside the closed case (not worn).
+     */
+    fun triggerClosedCaseReminder(
+        detail: String,
+        settings: GuardSettings,
+        isTest: Boolean = false
+    ) {
+        if (settings.closedCaseAlertMode == ClosedCaseAlertMode.PHONE_FULL_ALARM && !isTest) {
+            triggerAlarm(
+                deviceAddress = "CLOSED_CASE_GUARD",
+                deviceName = "合盖耳机盒（整盒防丢）",
+                reason = detail,
+                settings = settings,
+                isTest = false,
+                isRssiTrigger = true
+            )
+            return
+        }
+
+        eventLogRepository.add(
+            LogCategory.CASE_GUARD,
+            if (isTest) "试听合盖整盒防丢提醒" else "触发合盖整盒遗落提醒",
+            detail
+        )
+
+        GuardNotificationHelper.showEarbudCaseAlertNotification(
+            context = context,
+            title = if (isTest) "合盖整盒防丢提醒试听" else "⚠️ 耳机盒（整盒）疑似遗落！",
+            detail = detail
+        )
+
+        if (settings.enableVibration) {
+            runCatching {
+                getVibrator()?.vibrate(
+                    VibrationEffect.createWaveform(longArrayOf(0, 260, 120, 260, 120, 320), -1)
+                )
+            }
+        }
+
+        if (settings.closedCaseAlertMode == ClosedCaseAlertMode.PHONE_NOTIFY_AND_CHIME || isTest) {
+            scope.launch {
+                val attrs = AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_NOTIFICATION_EVENT)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                    .build()
+                runCatching {
+                    playGuidanceToneBurst(freqHz = 1046.5, durationMs = 150, volumeScale = 0.60f, attrs = attrs)
+                    delay(80)
+                    playGuidanceToneBurst(freqHz = 1318.5, durationMs = 160, volumeScale = 0.65f, attrs = attrs)
+                    delay(80)
+                    playGuidanceToneBurst(freqHz = 1567.98, durationMs = 220, volumeScale = 0.70f, attrs = attrs)
+                }
+            }
+        }
+    }
+
+    private fun playGuidanceToneBurst(
+        freqHz: Double,
+        durationMs: Int,
+        volumeScale: Float,
+        attrs: AudioAttributes
+    ) {
+        val sampleRate = 22050
+        val count = (sampleRate * durationMs) / 1000
+        if (count <= 0) return
+        val samples = ShortArray(count)
+        val fadeSamples = (sampleRate * 0.012).toInt().coerceAtLeast(1)
+        for (i in 0 until count) {
+            val env = when {
+                i < fadeSamples -> i.toDouble() / fadeSamples
+                i > count - fadeSamples -> (count - i).toDouble() / fadeSamples
+                else -> 1.0
+            }
+            val angle = 2.0 * PI * i * freqHz / sampleRate
+            samples[i] = (sin(angle) * env * volumeScale * Short.MAX_VALUE).toInt().toShort()
+        }
+        var track: AudioTrack? = null
+        try {
+            track = AudioTrack.Builder()
+                .setAudioAttributes(attrs)
+                .setAudioFormat(
+                    AudioFormat.Builder()
+                        .setSampleRate(sampleRate)
+                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                        .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                        .build()
+                )
+                .setBufferSizeInBytes(samples.size * 2)
+                .setTransferMode(AudioTrack.MODE_STATIC)
+                .build()
+            track.write(samples, 0, samples.size)
+            track.play()
+            Thread.sleep(durationMs.toLong() + 20L)
+        } catch (_: Throwable) {
+        } finally {
+            runCatching { track?.stop() }
+            runCatching { track?.release() }
         }
     }
 

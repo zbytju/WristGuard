@@ -61,9 +61,57 @@ enum class ShizukuStatus(val label: String) {
 enum class LogCategory(val label: String) {
     CONNECTION("蓝牙状态"),
     ALARM("警报触发"),
+    CASE_GUARD("耳机盒守护"),
     SUPPRESSED("规则拦截"),
     KEEPALIVE("保活守护"),
     SYSTEM("系统控制")
+}
+
+enum class CaseDetectionTrack(val label: String, val subtitle: String) {
+    AUTO_DUAL("双轨自动（推荐）", "同时支持外置微型 BLE 信标与原生充电盒 BLE 指纹探测"),
+    BEACON_ONLY("外置微型 BLE 信标", "通过固定 MAC / UUID 精准监测贴在耳机盒上的微型信标（息屏最稳）"),
+    NATIVE_SIGNATURE("原生充电盒 BLE 指纹", "使用差分探针提取的厂商 ID 与载荷指纹直接探测空盒广播")
+}
+
+enum class CaseAlertMode(val label: String, val subtitle: String) {
+    EARBUD_TTS_AND_NOTIFY("耳机内语音播报 + 通知轻震（推荐）", "走蓝牙耳机媒体通道闪避音乐播报提示语，私密不社死"),
+    EARBUD_TTS_AND_POPUP("耳机内语音 + 手机锁屏提醒强震", "耳机内播报同时点亮手机提醒并加强震动"),
+    FULL_SPEAKER_ALARM("全套高穿透警报", "调用主警报引擎拉响全套外放警报与锁屏红屏")
+}
+
+enum class ClosedCaseAlertMode(val label: String, val subtitle: String) {
+    PHONE_NOTIFY_AND_CHIME("手机通知 + 轻响震动（推荐）", "弹出高优遗落通知并播放双音轻响与震动提醒，不惊扰路人"),
+    NOTIFICATION_ONLY("仅手机通知 + 震动", "完全静音提醒，适合办公或安静环境"),
+    PHONE_FULL_ALARM("锁屏全音量高穿透警报", "调用主警报引擎拉满外放与锁屏红屏")
+}
+
+enum class CaseGuardPhase(val label: String) {
+    DISABLED("未开启"),
+    WAITING_EARBUDS("待机零耗电 · 等待耳机连接"),
+    GRACE_PERIOD("耳机已连 · 宽限期探测中"),
+    PROTECTED_NEAR("耳机盒在身 · 信号正常"),
+    VERIFYING_MISSING("未检测到耳机盒 · 复核确认中"),
+    ALERTING("疑似遗落耳机盒 · 已发出提醒"),
+    CLOSED_WAITING_SEEN("合盖待布防 · 靠近耳机盒即激活"),
+    CLOSED_PROTECTED_NEAR("合盖整盒在身 · 信号正常"),
+    CLOSED_VERIFYING_MISSING("合盖整盒远离 · 复核确认中"),
+    CLOSED_ALERTING("合盖整盒疑似遗落 · 已提醒"),
+    DISMISSED_SESSION("本次提醒已忽略"),
+    SUPPRESSED("当前环境规则暂停")
+}
+
+enum class CaseProbeStep {
+    IDLE,
+    SCANNING_NEAR,
+    NEAR_CAPTURED,
+    SCANNING_FAR,
+    DIFF_READY
+}
+
+enum class ProbeConfidence(val label: String) {
+    HIGH("高匹配（极可能是耳机盒）"),
+    MEDIUM("中匹配（建议复测确认）"),
+    LOW("弱特征（可能为环境干扰）")
 }
 
 data class GuardSettings(
@@ -147,9 +195,44 @@ data class GuardSettings(
     val enableSilentAudioKeepAlive: Boolean = false,
     val enableNotificationListenerWatchdog: Boolean = true,
     val enableAccessibilityWatchdog: Boolean = true,
-    val showDetailedNotification: Boolean = true
+    val showDetailedNotification: Boolean = true,
+
+    // Earbud charging-case anti-lost (dual-track: native BLE fingerprint + micro BLE beacon)
+    val enableCaseGuard: Boolean = false,
+    val caseTriggerEarbudAddresses: Set<String> = emptySet(),
+    val caseTriggerEarbudNames: Map<String, String> = emptyMap(),
+    val caseDetectionTrack: CaseDetectionTrack = CaseDetectionTrack.AUTO_DUAL,
+    val caseBeaconAddress: String = "",
+    val caseBeaconName: String = "",
+    val caseNativeAddress: String = "",
+    val caseNativeMfgId: Int = -1,
+    val caseNativeMfgPrefixHex: String = "",
+    val caseNativeServiceUuid: String = "",
+    val caseNativeLabel: String = "",
+    val caseConnectGraceSeconds: Int = 20,
+    val caseMissingTimeoutSeconds: Int = 36,
+    val caseRssiThresholdDbm: Int = -82,
+    val caseAlertMode: CaseAlertMode = CaseAlertMode.EARBUD_TTS_AND_NOTIFY,
+    val caseAlertTtsText: String = "注意，未检测到您的耳机盒，请检查是否忘带！",
+    val caseAlertRepeatCount: Int = 2,
+    val caseAlertCooldownSeconds: Int = 120,
+    val caseSkipOnTrustedWifi: Boolean = false,
+    val caseMotionAntiFalseAlarm: Boolean = true,
+
+    // Whole-case anti-lost when earbuds are inside closed case (not wearing earbuds)
+    val enableClosedCaseGuard: Boolean = false,
+    val closedCaseMissingTimeoutSeconds: Int = 52,
+    val closedCaseRssiThresholdDbm: Int = -84,
+    val closedCaseAlertMode: ClosedCaseAlertMode = ClosedCaseAlertMode.PHONE_NOTIFY_AND_CHIME,
+    val closedCaseSkipOnTrustedWifi: Boolean = true,
+    val closedCaseAlertCooldownSeconds: Int = 180
 ) {
     fun isSnoozed(nowMs: Long = System.currentTimeMillis()): Boolean = snoozeUntilMs > nowMs
+    fun hasCaseBeaconBound(): Boolean = caseBeaconAddress.isNotBlank()
+    fun hasCaseNativeBound(): Boolean =
+        caseNativeAddress.isNotBlank() || caseNativeMfgId >= 0 || caseNativeServiceUuid.isNotBlank()
+    fun hasAnyCaseTargetBound(): Boolean = hasCaseBeaconBound() || hasCaseNativeBound()
+    fun hasClosedCaseTargetBound(): Boolean = hasAnyCaseTargetBound() || caseTriggerEarbudAddresses.isNotEmpty()
 }
 
 data class BluetoothDeviceUiInfo(
@@ -161,6 +244,7 @@ data class BluetoothDeviceUiInfo(
     val isGattConnected: Boolean,
     val isWatched: Boolean,
     val isWatchLikely: Boolean,
+    val isEarbudLikely: Boolean = false,
     val rssiDbm: Int? = null,
     val rssiSource: String? = null,
     val rssiProbeState: RssiProbeState = RssiProbeState.IDLE
@@ -171,7 +255,43 @@ data class NearbyBleDevice(
     val name: String,
     val rssiDbm: Int,
     val vendorLabel: String,
-    val lastSeenMs: Long
+    val lastSeenMs: Long,
+    val manufacturerId: Int? = null,
+    val manufacturerHexPrefix: String = "",
+    val serviceUuid: String? = null
+)
+
+data class CaseProbeCandidateUi(
+    val id: String,
+    val title: String,
+    val address: String,
+    val vendorLabel: String,
+    val manufacturerId: Int?,
+    val manufacturerHexPrefix: String,
+    val serviceUuid: String?,
+    val nearRssiDbm: Int,
+    val farRssiDbm: Int?,
+    val rssiDropDbm: Int,
+    val nearPackets: Int,
+    val farPackets: Int,
+    val confidence: ProbeConfidence,
+    val reason: String
+)
+
+data class CaseGuardRuntimeUi(
+    val phase: CaseGuardPhase = CaseGuardPhase.DISABLED,
+    val activeEarbudName: String? = null,
+    val activeEarbudAddress: String? = null,
+    val caseRssiDbm: Int? = null,
+    val caseSignalSource: String? = null,
+    val caseLastSeenMs: Long = 0L,
+    val statusDetail: String = "未启用耳机盒伴随守护",
+    val probeStep: CaseProbeStep = CaseProbeStep.IDLE,
+    val probeRemainingSec: Int = 0,
+    val probeNearPacketTotal: Int = 0,
+    val probeFarPacketTotal: Int = 0,
+    val probeSummary: String? = null,
+    val probeCandidates: List<CaseProbeCandidateUi> = emptyList()
 )
 
 data class BoundBeaconUiInfo(
@@ -216,7 +336,8 @@ data class GuardRuntimeState(
     val lastHeartbeatMs: Long = 0L,
     val notificationListenerBound: Boolean = false,
     val accessibilityServiceBound: Boolean = false,
-    val companionAssociatedAddresses: Set<String> = emptySet()
+    val companionAssociatedAddresses: Set<String> = emptySet(),
+    val caseGuard: CaseGuardRuntimeUi = CaseGuardRuntimeUi()
 )
 
 data class EventLogEntry(

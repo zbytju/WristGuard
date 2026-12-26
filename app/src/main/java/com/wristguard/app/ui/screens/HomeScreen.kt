@@ -154,7 +154,7 @@ fun HomeScreen(
                                                 val mins = ((settings.snoozeUntilMs - now) / 60_000L).coerceAtLeast(1L)
                                                 "小睡暂停中（余 ${mins} 分）"
                                             }
-                                            else -> "腕守卫 · 全天候布防中"
+                                            else -> "机守卫 · 全天候布防中"
                                         },
                                         color = Color.White,
                                         fontSize = 20.sp,

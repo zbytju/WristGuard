@@ -26,6 +26,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.HealthAndSafety
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Shield
@@ -59,6 +60,7 @@ import com.wristguard.app.service.GuardForegroundService
 import com.wristguard.app.service.KeepAliveWatchdog
 import com.wristguard.app.shizuku.ShizukuBluetoothManager
 import com.wristguard.app.ui.screens.AlarmSettingsScreen
+import com.wristguard.app.ui.screens.CaseGuardScreen
 import com.wristguard.app.ui.screens.HomeScreen
 import com.wristguard.app.ui.screens.KeepAliveAndLogScreen
 import com.wristguard.app.ui.screens.RulesSettingsScreen
@@ -342,7 +344,7 @@ class MainActivity : ComponentActivity() {
             com.wristguard.app.data.ShizukuStatus.UNAUTHORIZED -> {
                 val ok = helper.requestPermission()
                 if (!ok) {
-                    Toast.makeText(this, "请在 Shizuku 的「已授权应用」中打开腕守卫开关", Toast.LENGTH_LONG).show()
+                    Toast.makeText(this, "请在 Shizuku 的「已授权应用」中打开机守卫开关", Toast.LENGTH_LONG).show()
                     val launch = packageManager.getLaunchIntentForPackage(ShizukuBluetoothManager.SHIZUKU_PACKAGE)
                     if (launch != null) {
                         runCatching { startActivity(launch) }
@@ -368,6 +370,7 @@ class MainActivity : ComponentActivity() {
 
 private enum class MainTab(val title: String, val icon: ImageVector) {
     HOME("哨兵", Icons.Rounded.Shield),
+    CASE_GUARD("耳机盒", Icons.Rounded.Headphones),
     ALARM("警报", Icons.Rounded.NotificationsActive),
     RULES("防误报", Icons.Rounded.Tune),
     KEEPALIVE("保活", Icons.Rounded.HealthAndSafety)
@@ -404,7 +407,7 @@ private fun MainAppScaffold(
                 title = {
                     val tab = MainTab.entries[selectedTab]
                     Text(
-                        text = if (tab == MainTab.HOME) "腕守卫 · 蓝牙防丢哨兵" else "腕守卫 · ${tab.title}",
+                        text = if (tab == MainTab.HOME) "机守卫 · 全能蓝牙防丢哨兵" else "机守卫 · ${tab.title}",
                         fontWeight = FontWeight.Bold
                     )
                 }
@@ -495,6 +498,95 @@ private fun MainAppScaffold(
                         GuardForegroundService.sendCommand(app, GuardForegroundService.CMD_REFRESH)
                     },
                     onPairCompanionDevice = onPairCompanionDevice
+                )
+
+                MainTab.CASE_GUARD -> CaseGuardScreen(
+                    settings = settings,
+                    runtime = runtime,
+                    onUpdateSettings = { transform ->
+                        scope.launch {
+                            app.settingsRepository.updateSettings(transform)
+                            GuardForegroundService.sendCommand(app, GuardForegroundService.CMD_REFRESH)
+                        }
+                    },
+                    onToggleTriggerEarbud = { addr, name ->
+                        scope.launch {
+                            app.settingsRepository.toggleCaseTriggerEarbud(addr, name)
+                            GuardForegroundService.sendCommand(app, GuardForegroundService.CMD_REFRESH)
+                        }
+                    },
+                    onStartNearProbe = {
+                        GuardForegroundService.sendCommand(app, GuardForegroundService.CMD_CASE_PROBE_START_NEAR)
+                    },
+                    onStartFarProbe = {
+                        GuardForegroundService.sendCommand(app, GuardForegroundService.CMD_CASE_PROBE_START_FAR)
+                    },
+                    onResetProbe = {
+                        GuardForegroundService.sendCommand(app, GuardForegroundService.CMD_CASE_PROBE_RESET)
+                    },
+                    onBindNativeCandidate = { cand ->
+                        scope.launch {
+                            app.settingsRepository.bindCaseNativeSignature(
+                                address = cand.address,
+                                mfgId = cand.manufacturerId,
+                                mfgPrefixHex = cand.manufacturerHexPrefix,
+                                serviceUuid = cand.serviceUuid,
+                                label = cand.title
+                            )
+                            app.eventLogRepository.add(
+                                LogCategory.CASE_GUARD,
+                                "已绑定耳机盒原生 BLE 指纹：${cand.title}",
+                                cand.reason
+                            )
+                            Toast.makeText(app, "已绑定原生指纹：${cand.title}", Toast.LENGTH_SHORT).show()
+                            GuardForegroundService.sendCommand(app, GuardForegroundService.CMD_REFRESH)
+                        }
+                    },
+                    onClearNativeSignature = {
+                        scope.launch {
+                            app.settingsRepository.clearCaseNativeSignature()
+                            GuardForegroundService.sendCommand(app, GuardForegroundService.CMD_REFRESH)
+                        }
+                    },
+                    onToggleNearbyBleScan = { start ->
+                        GuardForegroundService.sendCommand(
+                            app,
+                            if (start) GuardForegroundService.CMD_START_NEARBY_BLE_SCAN
+                            else GuardForegroundService.CMD_STOP_NEARBY_BLE_SCAN
+                        )
+                    },
+                    onBindCaseBeacon = { addr, name ->
+                        scope.launch {
+                            app.settingsRepository.bindCaseBeacon(addr, name)
+                            app.eventLogRepository.add(
+                                LogCategory.CASE_GUARD,
+                                "已绑定耳机盒外置 BLE 信标：$name",
+                                addr
+                            )
+                            Toast.makeText(app, "已绑定耳机盒信标：$name", Toast.LENGTH_SHORT).show()
+                            GuardForegroundService.sendCommand(app, GuardForegroundService.CMD_REFRESH)
+                        }
+                    },
+                    onClearCaseBeacon = {
+                        scope.launch {
+                            app.settingsRepository.clearCaseBeacon()
+                            GuardForegroundService.sendCommand(app, GuardForegroundService.CMD_REFRESH)
+                        }
+                    },
+                    onDismissCaseSession = {
+                        GuardForegroundService.sendCommand(app, GuardForegroundService.CMD_DISMISS_CASE_SESSION)
+                    },
+                    onTestCaseAlert = {
+                        Toast.makeText(app, "正在通过蓝牙耳机播报测试语音…", Toast.LENGTH_SHORT).show()
+                        GuardForegroundService.sendCommand(app, GuardForegroundService.CMD_TEST_CASE_ALERT)
+                    },
+                    onTestClosedCaseAlert = {
+                        Toast.makeText(app, "已触发合盖整盒防丢手机提醒试听", Toast.LENGTH_SHORT).show()
+                        GuardForegroundService.sendCommand(app, GuardForegroundService.CMD_TEST_CLOSED_CASE_ALERT)
+                    },
+                    onRefreshDevices = {
+                        GuardForegroundService.sendCommand(app, GuardForegroundService.CMD_REFRESH)
+                    }
                 )
 
                 MainTab.ALARM -> AlarmSettingsScreen(

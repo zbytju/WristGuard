@@ -160,7 +160,7 @@ class BluetoothRssiMonitor(
         this.enableScanFallback = enableScanFallback
 
         if (!enabled || mergedTargets.isEmpty()) {
-            stopAll()
+            stopMonitoringOnly()
             return
         }
 
@@ -235,12 +235,34 @@ class BluetoothRssiMonitor(
                 }.getOrNull()?.trim()
                 val vendor = detectManufacturerVendor(result)
                 val displayName = rawName ?: "$vendor (${addr.takeLast(5)})"
+                val mfgData = result.scanRecord?.manufacturerSpecificData
+                val mfgId = if (mfgData != null && mfgData.size() > 0) mfgData.keyAt(0) else null
+                val mfgPrefix = if (mfgData != null && mfgData.size() > 0) {
+                    mfgData.valueAt(0)?.take(4)?.joinToString("") { b -> String.format("%02X", b) }.orEmpty()
+                } else ""
+                val svcUuid = result.scanRecord?.serviceUuids?.firstOrNull()?.uuid?.toString()?.uppercase()
+                val svcData = result.scanRecord?.serviceData
+                val svcDataInfo = if (!svcData.isNullOrEmpty()) {
+                    svcData.entries.joinToString(",") { (u, bytes) ->
+                        val shortUuid = u.uuid.toString().uppercase().substring(4, 8)
+                        val hex = bytes?.take(8)?.joinToString("") { b -> String.format("%02X", b) }.orEmpty()
+                        "$shortUuid:$hex"
+                    }
+                } else ""
+                val richVendor = if (mfgId == null && svcDataInfo.isNotBlank()) {
+                    "ServiceData(${svcDataInfo.take(18)})"
+                } else {
+                    vendor
+                }
                 discovered[addr] = NearbyBleDevice(
                     address = addr,
-                    name = displayName,
+                    name = rawName ?: "$richVendor (${addr.takeLast(5)})",
                     rssiDbm = rssi,
-                    vendorLabel = vendor,
-                    lastSeenMs = System.currentTimeMillis()
+                    vendorLabel = richVendor,
+                    lastSeenMs = System.currentTimeMillis(),
+                    manufacturerId = mfgId,
+                    manufacturerHexPrefix = mfgPrefix,
+                    serviceUuid = svcUuid
                 )
                 val sorted = discovered.values
                     .sortedByDescending { it.rssiDbm }
@@ -350,10 +372,14 @@ class BluetoothRssiMonitor(
     }
 
     fun stopAll() {
+        stopMonitoringOnly()
+        stopNearbyBleDiscovery()
+    }
+
+    private fun stopMonitoringOnly() {
         loopJob?.cancel()
         loopJob = null
         stopScanBurst()
-        stopNearbyBleDiscovery()
         gattSessions.keys.toList().forEach { closeGatt(it, disconnectFirst = false) }
         activeGattAttemptId.clear()
         gattConnected.clear()

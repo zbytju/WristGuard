@@ -156,8 +156,8 @@ fun KeepAliveAndLogScreen(
             ) {
                 Text(
                     text = "① 电脑连接手机运行项目目录里的 scripts/install_and_grant_adb.sh（自动放行 Doze、AppOps、全屏锁屏权限、勿扰穿透、通知监听与无障碍守护）。\n" +
-                        "② 点下方按钮进入系统「应用启动管理」，关闭腕守卫的“自动管理”，手动全开：允许自启动、允许关联启动、允许后台活动。\n" +
-                        "③ 打开最近任务界面，下拉「腕守卫」卡片加上小锁标志。",
+                        "② 点下方按钮进入系统「应用启动管理」，关闭机守卫的“自动管理”，手动全开：允许自启动、允许关联启动、允许后台活动。\n" +
+                        "③ 打开最近任务界面，下拉「机守卫」卡片加上小锁标志。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     lineHeight = 20.sp
@@ -390,6 +390,7 @@ private fun EventLogRow(
 ) {
     val badgeColor = when (entry.category) {
         LogCategory.ALARM -> Color(0xFFDC2626)
+        LogCategory.CASE_GUARD -> Color(0xFF7C3AED)
         LogCategory.CONNECTION -> Color(0xFF2563EB)
         LogCategory.SUPPRESSED -> Color(0xFFD97706)
         LogCategory.KEEPALIVE -> Color(0xFF059669)

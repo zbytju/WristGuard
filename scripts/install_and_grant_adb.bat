@@ -4,7 +4,7 @@ set PKG=com.wristguard.app
 set APK=%~dp0..\app\build\outputs\apk\debug\app-debug.apk
 
 echo ============================================================
-echo   腕守卫 (WristGuard) - Android 一键安装与满血 ADB 放权
+echo   机守卫 (WristGuard) - Android 一键安装与满血 ADB 放权
 echo ============================================================
 
 if exist "%APK%" (
@@ -50,7 +50,7 @@ echo [5/6] 勿扰穿透与通知监听守护绑定...
 adb shell cmd notification allow_dnd %PKG% 2>nul
 adb shell cmd notification allow_listener %PKG%/com.wristguard.app.service.GuardNotificationListenerService 2>nul
 
-echo [6/6] 启动腕守卫...
+echo [6/6] 启动机守卫...
 adb shell am start -n %PKG%/.MainActivity
 
 echo.

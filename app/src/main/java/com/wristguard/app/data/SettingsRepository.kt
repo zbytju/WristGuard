@@ -97,6 +97,35 @@ class SettingsRepository(private val context: Context) {
         val ENABLE_NLS_WATCHDOG = booleanPreferencesKey("enable_nls_watchdog")
         val ENABLE_ACCESSIBILITY_WATCHDOG = booleanPreferencesKey("enable_accessibility_watchdog")
         val SHOW_DETAILED_NOTIFICATION = booleanPreferencesKey("show_detailed_notification")
+
+        // Earbud charging case guard
+        val ENABLE_CASE_GUARD = booleanPreferencesKey("enable_case_guard")
+        val CASE_TRIGGER_EARBUD_ADDRESSES = stringSetPreferencesKey("case_trigger_earbud_addresses")
+        val CASE_TRIGGER_EARBUD_NAMES_JSON = stringPreferencesKey("case_trigger_earbud_names_json")
+        val CASE_DETECTION_TRACK = stringPreferencesKey("case_detection_track")
+        val CASE_BEACON_ADDRESS = stringPreferencesKey("case_beacon_address")
+        val CASE_BEACON_NAME = stringPreferencesKey("case_beacon_name")
+        val CASE_NATIVE_ADDRESS = stringPreferencesKey("case_native_address")
+        val CASE_NATIVE_MFG_ID = intPreferencesKey("case_native_mfg_id")
+        val CASE_NATIVE_MFG_PREFIX_HEX = stringPreferencesKey("case_native_mfg_prefix_hex")
+        val CASE_NATIVE_SERVICE_UUID = stringPreferencesKey("case_native_service_uuid")
+        val CASE_NATIVE_LABEL = stringPreferencesKey("case_native_label")
+        val CASE_CONNECT_GRACE_SECONDS = intPreferencesKey("case_connect_grace_seconds")
+        val CASE_MISSING_TIMEOUT_SECONDS = intPreferencesKey("case_missing_timeout_seconds")
+        val CASE_RSSI_THRESHOLD_DBM = intPreferencesKey("case_rssi_threshold_dbm")
+        val CASE_ALERT_MODE = stringPreferencesKey("case_alert_mode")
+        val CASE_ALERT_TTS_TEXT = stringPreferencesKey("case_alert_tts_text")
+        val CASE_ALERT_REPEAT_COUNT = intPreferencesKey("case_alert_repeat_count")
+        val CASE_ALERT_COOLDOWN_SECONDS = intPreferencesKey("case_alert_cooldown_seconds")
+        val CASE_SKIP_ON_TRUSTED_WIFI = booleanPreferencesKey("case_skip_on_trusted_wifi")
+        val CASE_MOTION_ANTI_FALSE_ALARM = booleanPreferencesKey("case_motion_anti_false_alarm")
+
+        val ENABLE_CLOSED_CASE_GUARD = booleanPreferencesKey("enable_closed_case_guard")
+        val CLOSED_CASE_MISSING_TIMEOUT_SECONDS = intPreferencesKey("closed_case_missing_timeout_seconds")
+        val CLOSED_CASE_RSSI_THRESHOLD_DBM = intPreferencesKey("closed_case_rssi_threshold_dbm")
+        val CLOSED_CASE_ALERT_MODE = stringPreferencesKey("closed_case_alert_mode")
+        val CLOSED_CASE_SKIP_ON_TRUSTED_WIFI = booleanPreferencesKey("closed_case_skip_on_trusted_wifi")
+        val CLOSED_CASE_ALERT_COOLDOWN_SECONDS = intPreferencesKey("closed_case_alert_cooldown_seconds")
     }
 
     val settingsFlow: Flow<GuardSettings> = context.guardDataStore.data.map { prefs ->
@@ -164,6 +193,66 @@ class SettingsRepository(private val context: Context) {
         updateSettings { s ->
             if (s.watchedNames[normalized] == name) s
             else s.copy(watchedNames = s.watchedNames + (normalized to name))
+        }
+    }
+
+    suspend fun toggleCaseTriggerEarbud(address: String, name: String) {
+        updateSettings { s ->
+            val normalized = address.uppercase()
+            val newSet = s.caseTriggerEarbudAddresses.map { it.uppercase() }.toMutableSet()
+            val newNames = s.caseTriggerEarbudNames.mapKeys { it.key.uppercase() }.toMutableMap()
+            if (newSet.contains(normalized)) {
+                newSet.remove(normalized)
+            } else {
+                newSet.add(normalized)
+                if (name.isNotBlank()) newNames[normalized] = name
+            }
+            s.copy(caseTriggerEarbudAddresses = newSet, caseTriggerEarbudNames = newNames)
+        }
+    }
+
+    suspend fun bindCaseBeacon(address: String, name: String) {
+        updateSettings { s ->
+            s.copy(
+                caseBeaconAddress = address.uppercase(),
+                caseBeaconName = name.ifBlank { "耳机盒 BLE 信标 (${address.takeLast(5)})" }
+            )
+        }
+    }
+
+    suspend fun clearCaseBeacon() {
+        updateSettings { s ->
+            s.copy(caseBeaconAddress = "", caseBeaconName = "")
+        }
+    }
+
+    suspend fun bindCaseNativeSignature(
+        address: String,
+        mfgId: Int?,
+        mfgPrefixHex: String,
+        serviceUuid: String?,
+        label: String
+    ) {
+        updateSettings { s ->
+            s.copy(
+                caseNativeAddress = address.uppercase(),
+                caseNativeMfgId = mfgId ?: -1,
+                caseNativeMfgPrefixHex = mfgPrefixHex.uppercase(),
+                caseNativeServiceUuid = serviceUuid?.uppercase().orEmpty(),
+                caseNativeLabel = label.ifBlank { "耳机盒原生 BLE 指纹" }
+            )
+        }
+    }
+
+    suspend fun clearCaseNativeSignature() {
+        updateSettings { s ->
+            s.copy(
+                caseNativeAddress = "",
+                caseNativeMfgId = -1,
+                caseNativeMfgPrefixHex = "",
+                caseNativeServiceUuid = "",
+                caseNativeLabel = ""
+            )
         }
     }
 
@@ -254,7 +343,42 @@ class SettingsRepository(private val context: Context) {
                 ?: defaults.enableNotificationListenerWatchdog,
             enableAccessibilityWatchdog = prefs[Keys.ENABLE_ACCESSIBILITY_WATCHDOG]
                 ?: defaults.enableAccessibilityWatchdog,
-            showDetailedNotification = prefs[Keys.SHOW_DETAILED_NOTIFICATION] ?: defaults.showDetailedNotification
+            showDetailedNotification = prefs[Keys.SHOW_DETAILED_NOTIFICATION] ?: defaults.showDetailedNotification,
+
+            enableCaseGuard = prefs[Keys.ENABLE_CASE_GUARD] ?: defaults.enableCaseGuard,
+            caseTriggerEarbudAddresses = (prefs[Keys.CASE_TRIGGER_EARBUD_ADDRESSES] ?: defaults.caseTriggerEarbudAddresses)
+                .map { it.uppercase() }
+                .toSet(),
+            caseTriggerEarbudNames = parseNamesMap(prefs[Keys.CASE_TRIGGER_EARBUD_NAMES_JSON])
+                .mapKeys { it.key.uppercase() },
+            caseDetectionTrack = enumOrDefault(prefs[Keys.CASE_DETECTION_TRACK], defaults.caseDetectionTrack),
+            caseBeaconAddress = (prefs[Keys.CASE_BEACON_ADDRESS] ?: defaults.caseBeaconAddress).uppercase(),
+            caseBeaconName = prefs[Keys.CASE_BEACON_NAME] ?: defaults.caseBeaconName,
+            caseNativeAddress = (prefs[Keys.CASE_NATIVE_ADDRESS] ?: defaults.caseNativeAddress).uppercase(),
+            caseNativeMfgId = prefs[Keys.CASE_NATIVE_MFG_ID] ?: defaults.caseNativeMfgId,
+            caseNativeMfgPrefixHex = (prefs[Keys.CASE_NATIVE_MFG_PREFIX_HEX] ?: defaults.caseNativeMfgPrefixHex).uppercase(),
+            caseNativeServiceUuid = (prefs[Keys.CASE_NATIVE_SERVICE_UUID] ?: defaults.caseNativeServiceUuid).uppercase(),
+            caseNativeLabel = prefs[Keys.CASE_NATIVE_LABEL] ?: defaults.caseNativeLabel,
+            caseConnectGraceSeconds = prefs[Keys.CASE_CONNECT_GRACE_SECONDS] ?: defaults.caseConnectGraceSeconds,
+            caseMissingTimeoutSeconds = prefs[Keys.CASE_MISSING_TIMEOUT_SECONDS] ?: defaults.caseMissingTimeoutSeconds,
+            caseRssiThresholdDbm = prefs[Keys.CASE_RSSI_THRESHOLD_DBM] ?: defaults.caseRssiThresholdDbm,
+            caseAlertMode = enumOrDefault(prefs[Keys.CASE_ALERT_MODE], defaults.caseAlertMode),
+            caseAlertTtsText = prefs[Keys.CASE_ALERT_TTS_TEXT] ?: defaults.caseAlertTtsText,
+            caseAlertRepeatCount = prefs[Keys.CASE_ALERT_REPEAT_COUNT] ?: defaults.caseAlertRepeatCount,
+            caseAlertCooldownSeconds = prefs[Keys.CASE_ALERT_COOLDOWN_SECONDS] ?: defaults.caseAlertCooldownSeconds,
+            caseSkipOnTrustedWifi = prefs[Keys.CASE_SKIP_ON_TRUSTED_WIFI] ?: defaults.caseSkipOnTrustedWifi,
+            caseMotionAntiFalseAlarm = prefs[Keys.CASE_MOTION_ANTI_FALSE_ALARM] ?: defaults.caseMotionAntiFalseAlarm,
+
+            enableClosedCaseGuard = prefs[Keys.ENABLE_CLOSED_CASE_GUARD] ?: defaults.enableClosedCaseGuard,
+            closedCaseMissingTimeoutSeconds = prefs[Keys.CLOSED_CASE_MISSING_TIMEOUT_SECONDS]
+                ?: defaults.closedCaseMissingTimeoutSeconds,
+            closedCaseRssiThresholdDbm = prefs[Keys.CLOSED_CASE_RSSI_THRESHOLD_DBM]
+                ?: defaults.closedCaseRssiThresholdDbm,
+            closedCaseAlertMode = enumOrDefault(prefs[Keys.CLOSED_CASE_ALERT_MODE], defaults.closedCaseAlertMode),
+            closedCaseSkipOnTrustedWifi = prefs[Keys.CLOSED_CASE_SKIP_ON_TRUSTED_WIFI]
+                ?: defaults.closedCaseSkipOnTrustedWifi,
+            closedCaseAlertCooldownSeconds = prefs[Keys.CLOSED_CASE_ALERT_COOLDOWN_SECONDS]
+                ?: defaults.closedCaseAlertCooldownSeconds
         )
     }
 
@@ -334,6 +458,34 @@ class SettingsRepository(private val context: Context) {
         prefs[Keys.ENABLE_NLS_WATCHDOG] = s.enableNotificationListenerWatchdog
         prefs[Keys.ENABLE_ACCESSIBILITY_WATCHDOG] = s.enableAccessibilityWatchdog
         prefs[Keys.SHOW_DETAILED_NOTIFICATION] = s.showDetailedNotification
+
+        prefs[Keys.ENABLE_CASE_GUARD] = s.enableCaseGuard
+        prefs[Keys.CASE_TRIGGER_EARBUD_ADDRESSES] = s.caseTriggerEarbudAddresses.map { it.uppercase() }.toSet()
+        prefs[Keys.CASE_TRIGGER_EARBUD_NAMES_JSON] = encodeNamesMap(s.caseTriggerEarbudNames.mapKeys { it.key.uppercase() })
+        prefs[Keys.CASE_DETECTION_TRACK] = s.caseDetectionTrack.name
+        prefs[Keys.CASE_BEACON_ADDRESS] = s.caseBeaconAddress.uppercase()
+        prefs[Keys.CASE_BEACON_NAME] = s.caseBeaconName
+        prefs[Keys.CASE_NATIVE_ADDRESS] = s.caseNativeAddress.uppercase()
+        prefs[Keys.CASE_NATIVE_MFG_ID] = s.caseNativeMfgId
+        prefs[Keys.CASE_NATIVE_MFG_PREFIX_HEX] = s.caseNativeMfgPrefixHex.uppercase()
+        prefs[Keys.CASE_NATIVE_SERVICE_UUID] = s.caseNativeServiceUuid.uppercase()
+        prefs[Keys.CASE_NATIVE_LABEL] = s.caseNativeLabel
+        prefs[Keys.CASE_CONNECT_GRACE_SECONDS] = s.caseConnectGraceSeconds.coerceIn(0, 60)
+        prefs[Keys.CASE_MISSING_TIMEOUT_SECONDS] = s.caseMissingTimeoutSeconds.coerceIn(6, 60)
+        prefs[Keys.CASE_RSSI_THRESHOLD_DBM] = s.caseRssiThresholdDbm.coerceIn(-100, -45)
+        prefs[Keys.CASE_ALERT_MODE] = s.caseAlertMode.name
+        prefs[Keys.CASE_ALERT_TTS_TEXT] = s.caseAlertTtsText
+        prefs[Keys.CASE_ALERT_REPEAT_COUNT] = s.caseAlertRepeatCount.coerceIn(1, 5)
+        prefs[Keys.CASE_ALERT_COOLDOWN_SECONDS] = s.caseAlertCooldownSeconds.coerceIn(30, 600)
+        prefs[Keys.CASE_SKIP_ON_TRUSTED_WIFI] = s.caseSkipOnTrustedWifi
+        prefs[Keys.CASE_MOTION_ANTI_FALSE_ALARM] = s.caseMotionAntiFalseAlarm
+
+        prefs[Keys.ENABLE_CLOSED_CASE_GUARD] = s.enableClosedCaseGuard
+        prefs[Keys.CLOSED_CASE_MISSING_TIMEOUT_SECONDS] = s.closedCaseMissingTimeoutSeconds.coerceIn(10, 90)
+        prefs[Keys.CLOSED_CASE_RSSI_THRESHOLD_DBM] = s.closedCaseRssiThresholdDbm.coerceIn(-98, -55)
+        prefs[Keys.CLOSED_CASE_ALERT_MODE] = s.closedCaseAlertMode.name
+        prefs[Keys.CLOSED_CASE_SKIP_ON_TRUSTED_WIFI] = s.closedCaseSkipOnTrustedWifi
+        prefs[Keys.CLOSED_CASE_ALERT_COOLDOWN_SECONDS] = s.closedCaseAlertCooldownSeconds.coerceIn(30, 600)
     }
 
     private inline fun <reified T : Enum<T>> enumOrDefault(raw: String?, default: T): T {

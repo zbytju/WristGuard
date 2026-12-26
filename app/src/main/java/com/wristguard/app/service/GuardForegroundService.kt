@@ -18,7 +18,9 @@ import android.os.IBinder
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import com.wristguard.app.WristGuardApp
+import com.wristguard.app.data.BluetoothDeviceUiInfo
 import com.wristguard.app.data.BoundBeaconUiInfo
+import com.wristguard.app.data.CaseGuardPhase
 import com.wristguard.app.data.GuardSettings
 import com.wristguard.app.data.GuardStateHolder
 import com.wristguard.app.data.LogCategory
@@ -27,7 +29,10 @@ import com.wristguard.app.data.RssiProbeState
 import com.wristguard.app.data.ShizukuStatus
 import com.wristguard.app.engine.BluetoothDeviceInspector
 import com.wristguard.app.engine.BluetoothRssiMonitor
+import com.wristguard.app.engine.CaseSignalReading
 import com.wristguard.app.engine.DisconnectDecision
+import com.wristguard.app.engine.EarbudCaseDiffLogic
+import com.wristguard.app.engine.EarbudCaseGuardManager
 import com.wristguard.app.engine.GuardRuleEvaluator
 import com.wristguard.app.engine.RssiAlarmStateTracker
 import com.wristguard.app.engine.RssiEscalationPolicy
@@ -35,6 +40,7 @@ import com.wristguard.app.engine.RssiEvaluationOutcome
 import com.wristguard.app.engine.RssiReading
 import com.wristguard.app.engine.RssiTargetMatcher
 import com.wristguard.app.engine.RssiWeakTrackerState
+import com.wristguard.app.engine.SignificantMotionTracker
 import com.wristguard.app.engine.SilentKeepAliveAudio
 import com.wristguard.app.engine.SystemContextHelper
 import com.wristguard.app.notification.GuardNotificationHelper
@@ -87,9 +93,38 @@ class GuardForegroundService : Service() {
     private var countdownJob: Job? = null
     private var delayedTestJob: Job? = null
     private var rssiEscalationJob: Job? = null
+    private var caseGuardTickJob: Job? = null
     private val silentKeepAliveAudio = SilentKeepAliveAudio()
     private lateinit var rssiMonitor: BluetoothRssiMonitor
     private lateinit var shizukuManager: ShizukuBluetoothManager
+    private lateinit var earbudCaseManager: EarbudCaseGuardManager
+    private lateinit var significantMotionTracker: SignificantMotionTracker
+
+    @Volatile
+    private var activeCaseEarbudAddr: String? = null
+    @Volatile
+    private var activeCaseEarbudName: String? = null
+    @Volatile
+    private var caseEarbudConnectedAtMs: Long = 0L
+    @Volatile
+    private var caseSessionDismissed: Boolean = false
+    @Volatile
+    private var caseLastSeenMs: Long = 0L
+    @Volatile
+    private var caseLastStrongMs: Long = 0L
+    @Volatile
+    private var caseSmoothedRssi: Int? = null
+    @Volatile
+    private var caseSignalSource: String? = null
+    @Volatile
+    private var caseMissingSinceMs: Long = 0L
+    @Volatile
+    private var caseLastAlertMs: Long = 0L
+    @Volatile
+    private var closedCaseSeenNear: Boolean = false
+    @Volatile
+    private var lastCasePhase: CaseGuardPhase = CaseGuardPhase.DISABLED
+    private val caseTickLock = Any()
 
     private val dynamicReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -203,6 +238,26 @@ class GuardForegroundService : Service() {
             GuardStateHolder.update { it.copy(shizukuStatus = status) }
         }
         shizukuManager.registerListeners()
+        significantMotionTracker = SignificantMotionTracker(this)
+
+        earbudCaseManager = EarbudCaseGuardManager(
+            context = this,
+            onCaseReading = { reading -> scope.launch { handleCaseSignalReading(reading) } },
+            onProbeUpdate = { upd ->
+                GuardStateHolder.update { st ->
+                    st.copy(
+                        caseGuard = st.caseGuard.copy(
+                            probeStep = upd.step,
+                            probeRemainingSec = upd.remainingSec,
+                            probeNearPacketTotal = upd.nearPacketTotal,
+                            probeFarPacketTotal = upd.farPacketTotal,
+                            probeSummary = upd.summary,
+                            probeCandidates = upd.candidates
+                        )
+                    )
+                }
+            }
+        )
 
         promoteToForeground()
         bindBluetoothProfileProxies()
@@ -347,6 +402,50 @@ class GuardForegroundService : Service() {
                     scope.launch { handleDeviceDisconnected(addr, name, "CompanionDevice 硬件断连信号") }
                 }
             }
+            CMD_CASE_PROBE_START_NEAR -> {
+                if (::earbudCaseManager.isInitialized) {
+                    app.eventLogRepository.add(LogCategory.CASE_GUARD, "启动耳机盒 BLE 差分探针 · 第一步（近场采样）")
+                    earbudCaseManager.startNearProbe(durationSeconds = 10)
+                }
+            }
+            CMD_CASE_PROBE_START_FAR -> {
+                if (::earbudCaseManager.isInitialized) {
+                    app.eventLogRepository.add(LogCategory.CASE_GUARD, "启动耳机盒 BLE 差分探针 · 第二步（远场对照）")
+                    val excluded = currentSettings.caseTriggerEarbudAddresses + currentSettings.watchedAddresses
+                    earbudCaseManager.startFarProbe(excludedEarbudAddresses = excluded, durationSeconds = 10)
+                }
+            }
+            CMD_CASE_PROBE_RESET -> {
+                if (::earbudCaseManager.isInitialized) {
+                    earbudCaseManager.resetProbe()
+                }
+            }
+            CMD_DISMISS_CASE_SESSION -> {
+                caseSessionDismissed = true
+                app.alarmEngine.stopEarbudCaseReminder(cancelNotification = true)
+                scope.launch { evaluateEarbudCaseTickNow() }
+            }
+            CMD_TEST_CASE_ALERT -> {
+                scope.launch {
+                    val settings = app.settingsRepository.getCurrentSettings()
+                    app.alarmEngine.triggerEarbudCaseReminder(
+                        earbudName = activeCaseEarbudName ?: "蓝牙耳机",
+                        detail = "这是一次耳机盒遗落语音提醒试听（蓝牙耳机内播报，不外放）",
+                        settings = settings,
+                        isTest = true
+                    )
+                }
+            }
+            CMD_TEST_CLOSED_CASE_ALERT -> {
+                scope.launch {
+                    val settings = app.settingsRepository.getCurrentSettings()
+                    app.alarmEngine.triggerClosedCaseReminder(
+                        detail = "这是一次合盖整盒防丢手机端提醒试听",
+                        settings = settings,
+                        isTest = true
+                    )
+                }
+            }
         }
         return START_STICKY
     }
@@ -367,12 +466,19 @@ class GuardForegroundService : Service() {
         if (::shizukuManager.isInitialized) {
             shizukuManager.unregisterAndUnbind()
         }
+        if (::earbudCaseManager.isInitialized) {
+            earbudCaseManager.stopAll()
+        }
+        if (::significantMotionTracker.isInitialized) {
+            significantMotionTracker.stop()
+        }
         pollJob?.cancel()
         shizukuPollJob?.cancel()
         classicActiveProbeJob?.cancel()
         countdownJob?.cancel()
         delayedTestJob?.cancel()
         rssiEscalationJob?.cancel()
+        caseGuardTickJob?.cancel()
         runCatching { unregisterReceiver(dynamicReceiver) }
         releaseBluetoothProfileProxies()
         GuardStateHolder.update { it.copy(serviceRunning = false) }
@@ -585,6 +691,9 @@ class GuardForegroundService : Service() {
             }
             updateNotification()
         }
+
+        // Sync Earbud Charging-Case Guard (zero-power when trigger earbuds are disconnected)
+        syncEarbudCaseFromSnapshot()
 
         // Check bound BLE beacons for signal-loss timeout
         checkBoundBeaconTimeouts()
@@ -1599,6 +1708,279 @@ class GuardForegroundService : Service() {
         updateNotification()
     }
 
+    private fun syncEarbudCaseFromSnapshot() {
+        val settings = currentSettings
+        val state = GuardStateHolder.state.value
+        val triggerSet = settings.caseTriggerEarbudAddresses.map { it.uppercase() }.toSet()
+        val connectedEarbud: BluetoothDeviceUiInfo? = if (state.isBluetoothEnabled && triggerSet.isNotEmpty()) {
+            state.knownDevices.firstOrNull { d ->
+                d.isConnected && triggerSet.contains(d.address.uppercase())
+            }
+        } else {
+            null
+        }
+
+        val prevAddr = activeCaseEarbudAddr
+        val nextAddr = if (settings.enableCaseGuard) connectedEarbud?.address?.uppercase() else null
+
+        if (nextAddr != prevAddr) {
+            if (nextAddr != null) {
+                activeCaseEarbudAddr = nextAddr
+                activeCaseEarbudName = connectedEarbud?.name ?: "蓝牙耳机"
+                caseEarbudConnectedAtMs = System.currentTimeMillis()
+                caseSessionDismissed = false
+                caseMissingSinceMs = 0L
+                caseLastAlertMs = 0L
+                caseSmoothedRssi = null
+                caseSignalSource = null
+                caseLastSeenMs = 0L
+                caseLastStrongMs = 0L
+                closedCaseSeenNear = false
+                if (::earbudCaseManager.isInitialized) {
+                    earbudCaseManager.resetSessionSmoother()
+                }
+                app.eventLogRepository.add(
+                    LogCategory.CASE_GUARD,
+                    "耳机已连接，激活戴耳机查盒守护：${activeCaseEarbudName}",
+                    "宽限期 ${settings.caseConnectGraceSeconds} 秒，开始探测耳机盒 BLE 信号"
+                )
+            } else {
+                if (prevAddr != null) {
+                    app.eventLogRepository.add(
+                        LogCategory.CASE_GUARD,
+                        if (settings.enableClosedCaseGuard) {
+                            "耳机已断开，切换至合盖整盒防丢守护"
+                        } else {
+                            "耳机已断开，暂停耳机盒扫描（零耗电待机）"
+                        },
+                        activeCaseEarbudName ?: prevAddr
+                    )
+                }
+                activeCaseEarbudAddr = null
+                activeCaseEarbudName = null
+                caseEarbudConnectedAtMs = 0L
+                caseSessionDismissed = false
+                caseMissingSinceMs = 0L
+                caseLastAlertMs = 0L
+                caseSmoothedRssi = null
+                caseSignalSource = null
+                caseLastSeenMs = 0L
+                caseLastStrongMs = 0L
+                closedCaseSeenNear = false
+                if (::earbudCaseManager.isInitialized) {
+                    earbudCaseManager.resetSessionSmoother()
+                }
+                GuardNotificationHelper.cancelEarbudCaseAlertNotification(this)
+            }
+        }
+
+        val needsTickLoop = (activeCaseEarbudAddr != null && settings.enableCaseGuard) ||
+            (activeCaseEarbudAddr == null && settings.enableClosedCaseGuard && state.isBluetoothEnabled)
+
+        if (needsTickLoop) {
+            if (caseGuardTickJob == null || !caseGuardTickJob!!.isActive) {
+                startCaseGuardTickLoop()
+            }
+        } else {
+            caseGuardTickJob?.cancel()
+            caseGuardTickJob = null
+            closedCaseSeenNear = false
+            if (::earbudCaseManager.isInitialized) {
+                earbudCaseManager.stopMonitoring()
+            }
+        }
+
+        evaluateEarbudCaseTickNow()
+    }
+
+    private fun startCaseGuardTickLoop() {
+        caseGuardTickJob?.cancel()
+        caseGuardTickJob = scope.launch {
+            while (isActive) {
+                val s = currentSettings
+                val inWearingMode = activeCaseEarbudAddr != null && s.enableCaseGuard
+                val inClosedMode = activeCaseEarbudAddr == null && s.enableClosedCaseGuard
+                if (!inWearingMode && !inClosedMode) break
+                evaluateEarbudCaseTickNow()
+                delay(if (inWearingMode) 1_000L else 2_000L)
+            }
+        }
+    }
+
+    private fun handleCaseSignalReading(reading: CaseSignalReading) {
+        val settings = currentSettings
+        val inClosedMode = activeCaseEarbudAddr == null && settings.enableClosedCaseGuard
+        caseLastSeenMs = reading.timestampMs
+        caseSmoothedRssi = reading.smoothedDbm
+        caseSignalSource = reading.source
+
+        val activeThreshold = if (inClosedMode) settings.closedCaseRssiThresholdDbm else settings.caseRssiThresholdDbm
+        val recoveryLine = (activeThreshold + 5).coerceAtMost(-35)
+        if (reading.smoothedDbm >= activeThreshold) {
+            caseLastStrongMs = reading.timestampMs
+            if (inClosedMode && !closedCaseSeenNear) {
+                closedCaseSeenNear = true
+                app.eventLogRepository.add(
+                    LogCategory.CASE_GUARD,
+                    "检测到合盖耳机盒在身，自动激活整盒防丢布防",
+                    "${reading.smoothedDbm} dBm（${reading.source}）"
+                )
+            }
+        }
+        if (reading.smoothedDbm >= recoveryLine) {
+            if (inClosedMode && caseSessionDismissed) {
+                caseSessionDismissed = false
+            }
+            if (caseMissingSinceMs > 0L) {
+                caseMissingSinceMs = 0L
+                caseLastAlertMs = 0L
+                GuardNotificationHelper.cancelEarbudCaseAlertNotification(this)
+                app.eventLogRepository.add(
+                    LogCategory.CASE_GUARD,
+                    if (inClosedMode) "合盖耳机盒已回到身边范围" else "耳机盒信号已恢复在身范围",
+                    "${reading.smoothedDbm} dBm（${reading.source}）"
+                )
+            }
+        }
+        evaluateEarbudCaseTickNow()
+    }
+
+    private fun evaluateEarbudCaseTickNow() {
+        val phaseChanged: Boolean
+        val triggerAlertDetail: String?
+        val triggerInClosedMode: Boolean
+        val alertSettings: GuardSettings
+        synchronized(caseTickLock) {
+            val settings = currentSettings
+            alertSettings = settings
+            val state = GuardStateHolder.state.value
+            val nowMs = System.currentTimeMillis()
+            val inWearingMode = activeCaseEarbudAddr != null && settings.enableCaseGuard
+            val inClosedMode = activeCaseEarbudAddr == null && settings.enableClosedCaseGuard
+            triggerInClosedMode = inClosedMode
+
+            val skipWifi = if (inClosedMode) settings.closedCaseSkipOnTrustedWifi else settings.caseSkipOnTrustedWifi
+            val suppressedReason = if (skipWifi && settings.trustedWifiSsids.isNotEmpty()) {
+                val ssid = state.currentWifiSsid
+                if (!ssid.isNullOrBlank() && settings.trustedWifiSsids.any { it.equals(ssid, ignoreCase = true) }) {
+                    "已连接信任 Wi-Fi ($ssid)"
+                } else null
+            } else {
+                null
+            }
+
+            val phoneMovedRecently = if (::significantMotionTracker.isInitialized) {
+                significantMotionTracker.hasMovedRecently(nowMs)
+            } else {
+                true
+            }
+
+            val decision = if (inClosedMode) {
+                EarbudCaseDiffLogic.evaluateClosedCaseTick(
+                    settings = settings,
+                    bluetoothEnabled = state.isBluetoothEnabled,
+                    suppressedReason = suppressedReason,
+                    hasBeenSeenNear = closedCaseSeenNear,
+                    dismissedForSession = caseSessionDismissed,
+                    lastCaseSeenMs = caseLastSeenMs,
+                    smoothedCaseRssi = caseSmoothedRssi,
+                    caseSignalSource = caseSignalSource,
+                    prevMissingSinceMs = caseMissingSinceMs,
+                    lastAlertMs = caseLastAlertMs,
+                    nowMs = nowMs,
+                    phoneMovedRecently = phoneMovedRecently
+                )
+            } else {
+                EarbudCaseDiffLogic.evaluateTick(
+                    settings = settings,
+                    bluetoothEnabled = state.isBluetoothEnabled,
+                    suppressedReason = suppressedReason,
+                    activeEarbudAddress = activeCaseEarbudAddr,
+                    activeEarbudName = activeCaseEarbudName,
+                    earbudConnectedAtMs = caseEarbudConnectedAtMs,
+                    dismissedForSession = caseSessionDismissed,
+                    lastCaseSeenMs = caseLastSeenMs,
+                    lastCaseStrongMs = caseLastStrongMs,
+                    smoothedCaseRssi = caseSmoothedRssi,
+                    caseSignalSource = caseSignalSource,
+                    prevMissingSinceMs = caseMissingSinceMs,
+                    lastAlertMs = caseLastAlertMs,
+                    nowMs = nowMs,
+                    phoneMovedRecently = phoneMovedRecently
+                )
+            }
+
+            caseMissingSinceMs = decision.missingSinceMs
+
+            val shouldScan = decision.phase == CaseGuardPhase.GRACE_PERIOD ||
+                decision.phase == CaseGuardPhase.PROTECTED_NEAR ||
+                decision.phase == CaseGuardPhase.VERIFYING_MISSING ||
+                decision.phase == CaseGuardPhase.ALERTING ||
+                decision.phase == CaseGuardPhase.CLOSED_WAITING_SEEN ||
+                decision.phase == CaseGuardPhase.CLOSED_PROTECTED_NEAR ||
+                decision.phase == CaseGuardPhase.CLOSED_VERIFYING_MISSING ||
+                decision.phase == CaseGuardPhase.CLOSED_ALERTING ||
+                (inClosedMode && decision.phase == CaseGuardPhase.DISMISSED_SESSION)
+
+            if (::significantMotionTracker.isInitialized) {
+                significantMotionTracker.setActive(shouldScan && settings.caseMotionAntiFalseAlarm)
+            }
+
+            if (::earbudCaseManager.isInitialized) {
+                earbudCaseManager.syncMonitoring(
+                    shouldRun = shouldScan,
+                    settings = settings,
+                    boostSensitivity = decision.shouldBoostScan,
+                    allowTriggerEarbudClosedAdv = inClosedMode
+                )
+            }
+
+            if (decision.shouldTriggerAlert) {
+                caseLastAlertMs = nowMs
+                triggerAlertDetail = decision.statusDetail
+            } else {
+                triggerAlertDetail = null
+            }
+
+            phaseChanged = lastCasePhase != decision.phase
+            lastCasePhase = decision.phase
+
+            GuardStateHolder.update { st ->
+                st.copy(
+                    caseGuard = st.caseGuard.copy(
+                        phase = decision.phase,
+                        activeEarbudAddress = activeCaseEarbudAddr,
+                        activeEarbudName = activeCaseEarbudName,
+                        caseRssiDbm = if (caseLastSeenMs > 0L && (nowMs - caseLastSeenMs) <= 36_000L) caseSmoothedRssi else null,
+                        caseSignalSource = caseSignalSource,
+                        caseLastSeenMs = caseLastSeenMs,
+                        statusDetail = decision.statusDetail
+                    )
+                )
+            }
+        }
+
+        if (triggerAlertDetail != null) {
+            if (triggerInClosedMode) {
+                app.alarmEngine.triggerClosedCaseReminder(
+                    detail = triggerAlertDetail,
+                    settings = alertSettings,
+                    isTest = false
+                )
+            } else {
+                app.alarmEngine.triggerEarbudCaseReminder(
+                    earbudName = activeCaseEarbudName ?: "蓝牙耳机",
+                    detail = triggerAlertDetail,
+                    settings = alertSettings,
+                    isTest = false
+                )
+            }
+        }
+        if (phaseChanged) {
+            updateNotification()
+        }
+    }
+
     private fun bindBluetoothProfileProxies() {
         val manager = getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager ?: return
         val adapter = manager.adapter ?: return
@@ -1686,6 +2068,12 @@ class GuardForegroundService : Service() {
         const val CMD_TEST_ALARM_DELAYED = "com.wristguard.app.CMD_TEST_ALARM_DELAYED"
         const val CMD_COMPANION_APPEARED = "com.wristguard.app.CMD_COMPANION_APPEARED"
         const val CMD_COMPANION_DISAPPEARED = "com.wristguard.app.CMD_COMPANION_DISAPPEARED"
+        const val CMD_CASE_PROBE_START_NEAR = "com.wristguard.app.CMD_CASE_PROBE_START_NEAR"
+        const val CMD_CASE_PROBE_START_FAR = "com.wristguard.app.CMD_CASE_PROBE_START_FAR"
+        const val CMD_CASE_PROBE_RESET = "com.wristguard.app.CMD_CASE_PROBE_RESET"
+        const val CMD_DISMISS_CASE_SESSION = "com.wristguard.app.CMD_DISMISS_CASE_SESSION"
+        const val CMD_TEST_CASE_ALERT = "com.wristguard.app.CMD_TEST_CASE_ALERT"
+        const val CMD_TEST_CLOSED_CASE_ALERT = "com.wristguard.app.CMD_TEST_CLOSED_CASE_ALERT"
         const val EXTRA_DELAY_SECONDS = "extra_delay_seconds"
         const val EXTRA_DEVICE_ADDRESS = "extra_device_address"
 

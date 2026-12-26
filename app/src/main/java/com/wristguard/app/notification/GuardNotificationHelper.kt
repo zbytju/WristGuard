@@ -23,6 +23,19 @@ object GuardNotificationHelper {
     const val NOTIF_ID_PERSISTENT = 1001
     const val NOTIF_ID_ALARM = 1002
     const val NOTIF_ID_GENTLE = 1003
+    const val NOTIF_ID_CASE_ALERT = 1004
+
+    @Volatile
+    private var lastPersistentRenderKey: String = ""
+
+    private data class PersistentRenderSpec(
+        val title: String,
+        val subtitle: String,
+        val isRinging: Boolean,
+        val actionMode: String
+    ) {
+        fun key(): String = "$title|$subtitle|$isRinging|$actionMode"
+    }
 
     fun ensureChannels(context: Context) {
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
@@ -32,7 +45,7 @@ object GuardNotificationHelper {
             "常驻后台守护状态栏",
             NotificationManager.IMPORTANCE_LOW
         ).apply {
-            description = "保持腕守卫常驻后台并在通知栏提供一键开关警报能力"
+            description = "保持机守卫常驻后台并在通知栏提供一键开关警报能力"
             lockscreenVisibility = Notification.VISIBILITY_PUBLIC
             setShowBadge(false)
             enableLights(false)
@@ -66,22 +79,10 @@ object GuardNotificationHelper {
         nm.createNotificationChannel(gentle)
     }
 
-    fun buildPersistentNotification(
-        context: Context,
+    private fun computePersistentSpec(
         settings: GuardSettings,
         state: GuardRuntimeState
-    ): Notification {
-        ensureChannels(context)
-
-        val openAppIntent = PendingIntent.getActivity(
-            context,
-            10,
-            Intent(context, MainActivity::class.java).apply {
-                addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-            },
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-
+    ): PersistentRenderSpec {
         val now = System.currentTimeMillis()
         val snoozed = settings.isSnoozed(now)
         val isRinging = state.activeAlarmDeviceName != null
@@ -95,20 +96,24 @@ object GuardNotificationHelper {
             isCountdown -> "⏳ ${state.countdownDeviceName} 断开，${state.countdownRemainingSec}秒后报警"
             state.rssiWarningStatusText != null && settings.isArmed && !snoozed ->
                 "📶 ${state.rssiWarningDeviceName ?: "手表"} · ${state.rssiWarningStatusText}"
-            !settings.isArmed -> "腕守卫 · 警报已关闭（后台守护中）"
+            !settings.isArmed -> "机守卫 · 警报已关闭（后台守护中）"
             snoozed -> {
                 val mins = ((settings.snoozeUntilMs - now) / 60_000L).coerceAtLeast(1L)
-                "腕守卫 · 小睡暂停中（余 ${mins} 分钟）"
+                "机守卫 · 小睡暂停中（余 ${mins} 分钟）"
             }
-            !state.isBluetoothEnabled -> "腕守卫 · 手机蓝牙未开启"
+            !state.isBluetoothEnabled -> "机守卫 · 手机蓝牙未开启"
             watchedOnline.size == 1 -> {
                 val d = watchedOnline.first()
                 val rssiSuffix = d.rssiDbm?.let { " · ${it} dBm" } ?: ""
-                "腕守卫 · 已布防（${d.name}${rssiSuffix}）"
+                "机守卫 · 已布防（${d.name}${rssiSuffix}）"
             }
-            watchedOnline.size > 1 -> "腕守卫 · 已布防（${watchedOnline.size} 台设备在线）"
-            settings.watchedAddresses.isEmpty() && !settings.monitorAllDevices -> "腕守卫 · 请选择要监控的手表"
-            else -> "腕守卫 · 已布防（等待监控设备连接）"
+            watchedOnline.size > 1 -> "机守卫 · 已布防（${watchedOnline.size} 台设备在线）"
+            settings.enableCaseGuard && state.caseGuard.activeEarbudName != null ->
+                "机守卫 · 耳机盒守护中（${state.caseGuard.activeEarbudName}）"
+            settings.enableClosedCaseGuard && state.caseGuard.phase == com.wristguard.app.data.CaseGuardPhase.CLOSED_PROTECTED_NEAR ->
+                "机守卫 · 合盖整盒守护中（${state.caseGuard.caseRssiDbm?.let { "${it} dBm" } ?: "在身"}）"
+            settings.watchedAddresses.isEmpty() && !settings.monitorAllDevices -> "机守卫 · 请选择要监控的设备"
+            else -> "机守卫 · 已布防（等待监控设备连接）"
         }
 
         val subtitle = when {
@@ -120,15 +125,58 @@ object GuardNotificationHelper {
             settings.showDetailedNotification -> {
                 val modeText = if (settings.monitorAllDevices) "全部设备" else "已监控 ${settings.watchedAddresses.size} 台"
                 val rssiText = if (settings.enableRssiMonitor) " · 弱信号<${settings.rssiThresholdDbm}dBm" else ""
-                "$modeText · 防抖${settings.gracePeriodSeconds}秒$rssiText"
+                val caseText = when {
+                    settings.enableCaseGuard && state.caseGuard.activeEarbudName != null ->
+                        " · 耳机盒:${state.caseGuard.phase.label}"
+                    settings.enableClosedCaseGuard ->
+                        " · 合盖盒:${state.caseGuard.phase.label}"
+                    else -> ""
+                }
+                "$modeText · 防抖${settings.gracePeriodSeconds}秒$rssiText$caseText"
             }
             else -> "实时监听蓝牙断连中"
         }
 
+        val actionMode = when {
+            isRinging -> "RINGING"
+            isCountdown -> "COUNTDOWN"
+            !settings.isArmed -> "DISARMED"
+            snoozed -> "SNOOZED"
+            else -> "ARMED"
+        }
+
+        return PersistentRenderSpec(title = title, subtitle = subtitle, isRinging = isRinging, actionMode = actionMode)
+    }
+
+    fun buildPersistentNotification(
+        context: Context,
+        settings: GuardSettings,
+        state: GuardRuntimeState
+    ): Notification {
+        val spec = computePersistentSpec(settings, state)
+        lastPersistentRenderKey = spec.key()
+        return buildPersistentNotificationFromSpec(context, spec)
+    }
+
+    private fun buildPersistentNotificationFromSpec(
+        context: Context,
+        spec: PersistentRenderSpec
+    ): Notification {
+        ensureChannels(context)
+
+        val openAppIntent = PendingIntent.getActivity(
+            context,
+            10,
+            Intent(context, MainActivity::class.java).apply {
+                addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
         val builder = NotificationCompat.Builder(context, CHANNEL_PERSISTENT)
-            .setSmallIcon(if (isRinging) R.drawable.ic_stat_alarm else R.drawable.ic_stat_shield)
-            .setContentTitle(title)
-            .setContentText(subtitle)
+            .setSmallIcon(if (spec.isRinging) R.drawable.ic_stat_alarm else R.drawable.ic_stat_shield)
+            .setContentTitle(spec.title)
+            .setContentText(spec.subtitle)
             .setContentIntent(openAppIntent)
             .setOngoing(true)
             .setAutoCancel(false)
@@ -137,15 +185,15 @@ object GuardNotificationHelper {
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
 
-        when {
-            isRinging -> {
+        when (spec.actionMode) {
+            "RINGING" -> {
                 builder.addAction(
                     0,
                     "立即停止警报",
                     actionPendingIntent(context, NotificationActionReceiver.ACTION_STOP_ALARM, 101)
                 )
             }
-            isCountdown -> {
+            "COUNTDOWN" -> {
                 builder.addAction(
                     0,
                     "取消本次报警",
@@ -157,14 +205,14 @@ object GuardNotificationHelper {
                     actionPendingIntent(context, NotificationActionReceiver.ACTION_TOGGLE_ARMED, 103)
                 )
             }
-            !settings.isArmed -> {
+            "DISARMED" -> {
                 builder.addAction(
                     0,
                     "启用警戒",
                     actionPendingIntent(context, NotificationActionReceiver.ACTION_TOGGLE_ARMED, 104)
                 )
             }
-            snoozed -> {
+            "SNOOZED" -> {
                 builder.addAction(
                     0,
                     "恢复警戒",
@@ -198,9 +246,13 @@ object GuardNotificationHelper {
         settings: GuardSettings,
         state: GuardRuntimeState
     ) {
+        val spec = computePersistentSpec(settings, state)
+        val key = spec.key()
+        if (key == lastPersistentRenderKey) return
+        lastPersistentRenderKey = key
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
         runCatching {
-            nm.notify(NOTIF_ID_PERSISTENT, buildPersistentNotification(context, settings, state))
+            nm.notify(NOTIF_ID_PERSISTENT, buildPersistentNotificationFromSpec(context, spec))
         }
     }
 
@@ -259,6 +311,40 @@ object GuardNotificationHelper {
 
     fun showGentleRssiNotification(context: Context, deviceName: String, detail: String) {
         showGentleNotification(context, "弱信号提醒：$deviceName", detail)
+    }
+
+    fun showEarbudCaseAlertNotification(context: Context, title: String, detail: String) {
+        ensureChannels(context)
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        val openApp = PendingIntent.getActivity(
+            context,
+            302,
+            Intent(context, MainActivity::class.java).apply {
+                addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val dismissSession = actionPendingIntent(
+            context,
+            NotificationActionReceiver.ACTION_DISMISS_CASE_SESSION,
+            303
+        )
+        val notif = NotificationCompat.Builder(context, CHANNEL_GENTLE)
+            .setSmallIcon(R.drawable.ic_stat_alarm)
+            .setContentTitle(title)
+            .setContentText(detail)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(detail))
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setAutoCancel(true)
+            .setContentIntent(openApp)
+            .addAction(0, "我知道了（本次佩戴忽略）", dismissSession)
+            .build()
+        runCatching { nm.notify(NOTIF_ID_CASE_ALERT, notif) }
+    }
+
+    fun cancelEarbudCaseAlertNotification(context: Context) {
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        runCatching { nm.cancel(NOTIF_ID_CASE_ALERT) }
     }
 
     private fun showGentleNotification(context: Context, title: String, detail: String) {

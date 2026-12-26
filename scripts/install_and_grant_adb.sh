@@ -7,7 +7,7 @@ PROJECT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 APK_PATH="${1:-${PROJECT_DIR}/app/build/outputs/apk/debug/app-debug.apk}"
 
 echo "============================================================"
-echo "  腕守卫 (WristGuard) · Android 一键安装与满血 ADB 放权"
+echo "  机守卫 (WristGuard) · Android 一键安装与满血 ADB 放权"
 echo "============================================================"
 
 if ! command -v adb >/dev/null 2>&1; then
@@ -104,7 +104,7 @@ else
   echo "   - 未检测到 Shizuku（如需通道 3 的 Approach LSTO 底层预警，安装 Shizuku 后重跑本脚本即可一键激活）"
 fi
 
-echo "9. 重启腕守卫以确保 Shizuku Binder 立即握手并拉起常驻前台守护服务..."
+echo "9. 重启机守卫以确保 Shizuku Binder 立即握手并拉起常驻前台守护服务..."
 adb shell am force-stop "${PKG}" >/dev/null 2>&1 || true
 sleep 1
 adb shell am start -n "${PKG}/.MainActivity" >/dev/null 2>&1 || true
@@ -112,8 +112,8 @@ adb shell am start -n "${PKG}/.MainActivity" >/dev/null 2>&1 || true
 echo ""
 echo "============================================================"
 echo "🎉 ADB 满血放权全部完成！请在手机上完成最后 2 步手动锁定："
-echo "  1) 在腕守卫「保活」页点【应用启动管理】→ 关闭自动管理 → 全开："
+echo "  1) 在机守卫「保活」页点【应用启动管理】→ 关闭自动管理 → 全开："
 echo "     ✔ 允许自启动   ✔ 允许关联启动   ✔ 允许后台活动"
-echo "  2) 打开手机最近任务界面，下拉「腕守卫」卡片加上小锁"
-echo "  3) 在腕守卫首页勾选你的智能手表 / 手环，点「5秒锁屏测试」验证！"
+echo "  2) 打开手机最近任务界面，下拉「机守卫」卡片加上小锁"
+echo "  3) 在机守卫首页勾选手表，或在「耳机盒」页运行差分探针 / 绑定信标验证！"
 echo "============================================================"

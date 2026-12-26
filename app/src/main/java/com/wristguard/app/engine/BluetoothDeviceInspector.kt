@@ -11,6 +11,11 @@ import com.wristguard.app.data.GuardSettings
 
 object BluetoothDeviceInspector {
 
+    private val earbudKeywords = listOf(
+        "FREEBUDS", "BUDS", "EARBUD", "EARPHONE", "AIRPOD", "PODS",
+        "HEADSET", "HEADPHONE", "ENCO", "TWS", "WF-", "WH-", "耳机"
+    )
+
     private val nonWatchKeywords = listOf(
         "FREEBUDS", "BUDS", "EARBUD", "EARPHONE", "AIRPOD", "PODS",
         "HEADSET", "HEADPHONE", "PAD", "TABLET", "SPEAKER", "SOUND",
@@ -74,7 +79,8 @@ object BluetoothDeviceInspector {
                 isConnected = isConnected,
                 isGattConnected = isGatt,
                 isWatched = watchedNormalized.contains(addr),
-                isWatchLikely = isWatchLikelyName(name)
+                isWatchLikely = isWatchLikelyName(name),
+                isEarbudLikely = isEarbudLikelyName(name)
             )
         }
 
@@ -91,7 +97,8 @@ object BluetoothDeviceInspector {
                 isConnected = true,
                 isGattConnected = true,
                 isWatched = watchedNormalized.contains(addr),
-                isWatchLikely = isWatchLikelyName(name)
+                isWatchLikely = isWatchLikelyName(name),
+                isEarbudLikely = isEarbudLikelyName(name)
             )
         }
 
@@ -108,7 +115,8 @@ object BluetoothDeviceInspector {
                     isConnected = false,
                     isGattConnected = false,
                     isWatched = true,
-                    isWatchLikely = isWatchLikelyName(savedName)
+                    isWatchLikely = isWatchLikelyName(savedName),
+                    isEarbudLikely = isEarbudLikelyName(savedName)
                 )
             }
         }
@@ -234,5 +242,10 @@ object BluetoothDeviceInspector {
         }
         val tokens = upper.split(Regex("[^A-Z0-9\\u4E00-\\u9FFF]+")).filter { it.isNotBlank() }
         return tokens.any { it in watchExactTokens }
+    }
+
+    internal fun isEarbudLikelyName(name: String): Boolean {
+        val upper = name.uppercase()
+        return earbudKeywords.any { upper.contains(it) }
     }
 }

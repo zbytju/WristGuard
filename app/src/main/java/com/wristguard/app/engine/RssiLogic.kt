@@ -175,6 +175,13 @@ internal class RssiSmoother {
         return next.roundToInt()
     }
 
+    @Synchronized
+    fun reset() {
+        window.clear()
+        ema = null
+        lastSampleMs = null
+    }
+
     companion object {
         const val STALE_RESET_GAP_MS = 30_000L
     }

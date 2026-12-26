@@ -59,6 +59,11 @@ class NotificationActionReceiver : BroadcastReceiver() {
                         app.eventLogRepository.add(LogCategory.SYSTEM, "通知栏取消防抖倒计时")
                         GuardForegroundService.sendCommand(context, GuardForegroundService.CMD_CANCEL_COUNTDOWN)
                     }
+                    ACTION_DISMISS_CASE_SESSION -> {
+                        app.alarmEngine.stopEarbudCaseReminder(cancelNotification = true)
+                        app.eventLogRepository.add(LogCategory.CASE_GUARD, "通知栏已忽略本次佩戴的耳机盒提醒")
+                        GuardForegroundService.sendCommand(context, GuardForegroundService.CMD_DISMISS_CASE_SESSION)
+                    }
                 }
             } finally {
                 pending.finish()
@@ -72,5 +77,6 @@ class NotificationActionReceiver : BroadcastReceiver() {
         const val ACTION_CANCEL_SNOOZE = "com.wristguard.app.ACTION_CANCEL_SNOOZE"
         const val ACTION_STOP_ALARM = "com.wristguard.app.ACTION_STOP_ALARM"
         const val ACTION_CANCEL_COUNTDOWN = "com.wristguard.app.ACTION_CANCEL_COUNTDOWN"
+        const val ACTION_DISMISS_CASE_SESSION = "com.wristguard.app.ACTION_DISMISS_CASE_SESSION"
     }
 }
