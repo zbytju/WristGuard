@@ -464,7 +464,7 @@ class EarbudCaseGuardManager(
     @SuppressLint("MissingPermission")
     private fun extractSample(result: ScanResult): BleAdvPacketSample? {
         val rssi = result.rssi
-        if (rssi !in -110..-10) return null
+        if (rssi !in -115..0) return null
         val addr = result.device?.address?.uppercase() ?: return null
         val name = runCatching {
             result.scanRecord?.deviceName?.takeIf { it.isNotBlank() }

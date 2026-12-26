@@ -660,7 +660,7 @@ fun CaseGuardScreen(
                 SliderSettingRow(
                     title = "中途走远/信号消失复核时长",
                     valueLabel = "${settings.caseMissingTimeoutSeconds} 秒",
-                    subtitle = "原生耳机盒约20秒脉冲休眠：30秒静默稳守低功耗，超30秒执行22秒满周期精准复核（抓到包即刻回落）",
+                    subtitle = "原生耳机盒约20秒脉冲周期：20秒稳守低功耗 + 18秒满周期精准复核（约38秒实锤提醒，抓到包即刻回落）",
                     value = settings.caseMissingTimeoutSeconds.toFloat().coerceIn(15f, 75f),
                     valueRange = 15f..75f,
                     onValueChange = { v -> onUpdateSettings { it.copy(caseMissingTimeoutSeconds = v.roundToInt()) } }
@@ -708,8 +708,8 @@ fun CaseGuardScreen(
                 )
 
                 SwitchSettingRow(
-                    title = "手机静止防误报（硬件运动门控）",
-                    subtitle = "推荐开启：通过手机硬件显著运动传感器（零权限/近零耗电），手机全程静止且耳机盒原在手边时自动追加二次满周期确认；人起身走动则按正常速度果断报警",
+                    title = "手机静止防误报（硬件运动门控·可选）",
+                    subtitle = "默认关闭以保持约38秒敏捷报警；开启后若手机全程放桌面静止且耳机盒原在手边，将额外追加 +12 秒二次确认",
                     checked = settings.caseMotionAntiFalseAlarm,
                     onCheckedChange = { v -> onUpdateSettings { it.copy(caseMotionAntiFalseAlarm = v) } }
                 )
@@ -749,7 +749,7 @@ fun CaseGuardScreen(
                     SliderSettingRow(
                         title = "离开确认超时时长",
                         valueLabel = "${settings.closedCaseMissingTimeoutSeconds} 秒",
-                        subtitle = "原生盒采用 30秒稳守低功耗 + 22秒满周期精准复核（抓到包即停，约52秒实锤报警；静止防误报开启且未移动时自动二次复核）",
+                        subtitle = "均衡提速策略：20秒稳守低功耗 + 18秒满周期精准复核（抓到包即停，离身约38秒敏捷提醒）",
                         value = settings.closedCaseMissingTimeoutSeconds.toFloat().coerceIn(20f, 90f),
                         valueRange = 20f..90f,
                         onValueChange = { v ->

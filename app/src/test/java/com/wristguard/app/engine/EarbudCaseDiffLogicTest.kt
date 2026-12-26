@@ -229,7 +229,7 @@ class EarbudCaseDiffLogicTest {
         assertEquals(CaseGuardPhase.CLOSED_WAITING_SEEN, waiting.phase)
         assertFalse(waiting.shouldTriggerAlert)
 
-        // During normal 28s pulse-sleep silence (<= 30s) -> stays calmly PROTECTED_NEAR in LOW_POWER!
+        // During normal 18s pulse-sleep silence (<= 20s) -> stays calmly PROTECTED_NEAR in LOW_POWER!
         val sleepingCalm = EarbudCaseDiffLogic.evaluateClosedCaseTick(
             settings = settings,
             bluetoothEnabled = true,
@@ -241,13 +241,13 @@ class EarbudCaseDiffLogicTest {
             caseSignalSource = "原生盒MAC",
             prevMissingSinceMs = 0L,
             lastAlertMs = 0L,
-            nowMs = 38_000L
+            nowMs = 28_000L
         )
         assertEquals(CaseGuardPhase.CLOSED_PROTECTED_NEAR, sleepingCalm.phase)
         assertFalse(sleepingCalm.shouldBoostScan)
         assertFalse(sleepingCalm.shouldTriggerAlert)
 
-        // Once silent > 30s (e.g. 43s = 13s into 22s full-cycle verify) -> STILL verifying (never false alarms mid-sleep!)
+        // Once silent > 20s (e.g. 33s = 13s into 18s full-cycle verify) -> STILL verifying (never false alarms mid-sleep!)
         val verifying = EarbudCaseDiffLogic.evaluateClosedCaseTick(
             settings = settings,
             bluetoothEnabled = true,
@@ -259,14 +259,14 @@ class EarbudCaseDiffLogicTest {
             caseSignalSource = "原生盒MAC",
             prevMissingSinceMs = 0L,
             lastAlertMs = 0L,
-            nowMs = 53_000L,
+            nowMs = 43_000L,
             phoneMovedRecently = true
         )
         assertEquals(CaseGuardPhase.CLOSED_VERIFYING_MISSING, verifying.phase)
         assertTrue(verifying.shouldBoostScan)
         assertFalse(verifying.shouldTriggerAlert)
 
-        // After 52s total (30s silence + 22s full-cycle BALANCED probe) when phone moved -> alerts and drops back to LOW_POWER!
+        // After 38s total (20s silence + 18s full-cycle BALANCED probe) -> alerts snappily and drops back to LOW_POWER!
         val alert = EarbudCaseDiffLogic.evaluateClosedCaseTick(
             settings = settings,
             bluetoothEnabled = true,
@@ -278,7 +278,7 @@ class EarbudCaseDiffLogicTest {
             caseSignalSource = "原生盒MAC",
             prevMissingSinceMs = verifying.missingSinceMs,
             lastAlertMs = 0L,
-            nowMs = 63_000L,
+            nowMs = 49_000L,
             phoneMovedRecently = true
         )
         assertEquals(CaseGuardPhase.CLOSED_ALERTING, alert.phase)
@@ -287,19 +287,19 @@ class EarbudCaseDiffLogicTest {
     }
 
     @Test
-    fun stationaryMotionGatePreventsFalseAlarmsAndAlertsAfterDoubleCycle() {
+    fun stationaryMotionGateAddsTwelveSecondMarginWhenEnabled() {
         val settings = GuardSettings(
             isArmed = true,
             enableClosedCaseGuard = true,
             caseMotionAntiFalseAlarm = true,
             caseTriggerEarbudAddresses = setOf("EE:EE:EE:EE:EE:01"),
             caseNativeAddress = "CA:5E:00:00:00:01",
-            closedCaseMissingTimeoutSeconds = 52,
+            closedCaseMissingTimeoutSeconds = 38,
             closedCaseRssiThresholdDbm = -84,
             closedCaseAlertCooldownSeconds = 120
         )
 
-        // At 55s silence with phone STATIONARY and previous strong RSSI (-30 dBm) -> does NOT false-alarm; enters breather!
+        // At 40s silence with phone STATIONARY and previous strong RSSI (-30 dBm) -> breather (+12s margin = 50s total)
         val stationaryHold = EarbudCaseDiffLogic.evaluateClosedCaseTick(
             settings = settings,
             bluetoothEnabled = true,
@@ -309,17 +309,17 @@ class EarbudCaseDiffLogicTest {
             lastCaseSeenMs = 0L,
             smoothedCaseRssi = -30,
             caseSignalSource = "原生盒MAC",
-            prevMissingSinceMs = 30_000L,
+            prevMissingSinceMs = 20_000L,
             lastAlertMs = 0L,
-            nowMs = 55_000L,
+            nowMs = 40_000L,
             phoneMovedRecently = false
         )
         assertEquals(CaseGuardPhase.CLOSED_VERIFYING_MISSING, stationaryHold.phase)
         assertFalse(stationaryHold.shouldTriggerAlert)
-        assertFalse(stationaryHold.shouldBoostScan) // 22..32s breather drops to LOW_POWER!
+        assertFalse(stationaryHold.shouldBoostScan) // 18..22s breather drops to LOW_POWER!
         assertTrue(stationaryHold.statusDetail.contains("手机静止防误报"))
 
-        // At 68s silence (final 15s of double-cycle) -> second BALANCED confirmation probe runs
+        // At 45s silence (final 8s of 50s total) -> final BALANCED confirmation probe runs
         val secondProbe = EarbudCaseDiffLogic.evaluateClosedCaseTick(
             settings = settings,
             bluetoothEnabled = true,
@@ -329,16 +329,16 @@ class EarbudCaseDiffLogicTest {
             lastCaseSeenMs = 0L,
             smoothedCaseRssi = -30,
             caseSignalSource = "原生盒MAC",
-            prevMissingSinceMs = 30_000L,
+            prevMissingSinceMs = 20_000L,
             lastAlertMs = 0L,
-            nowMs = 68_000L,
+            nowMs = 45_000L,
             phoneMovedRecently = false
         )
         assertEquals(CaseGuardPhase.CLOSED_VERIFYING_MISSING, secondProbe.phase)
         assertTrue(secondProbe.shouldBoostScan)
         assertFalse(secondProbe.shouldTriggerAlert)
 
-        // At 78s silence (30s + 22s + 25s = 77s elapsed) -> alerts even if stationary (e.g. case taken away)
+        // At 51s silence (20s + 18s + 12s = 50s elapsed) -> alerts cleanly even if stationary
         val stationaryAlert = EarbudCaseDiffLogic.evaluateClosedCaseTick(
             settings = settings,
             bluetoothEnabled = true,
@@ -348,9 +348,9 @@ class EarbudCaseDiffLogicTest {
             lastCaseSeenMs = 0L,
             smoothedCaseRssi = -30,
             caseSignalSource = "原生盒MAC",
-            prevMissingSinceMs = 30_000L,
+            prevMissingSinceMs = 20_000L,
             lastAlertMs = 0L,
-            nowMs = 78_000L,
+            nowMs = 51_000L,
             phoneMovedRecently = false
         )
         assertEquals(CaseGuardPhase.CLOSED_ALERTING, stationaryAlert.phase)

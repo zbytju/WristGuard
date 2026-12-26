@@ -35,10 +35,11 @@ data class CaseGuardTickDecision(
 object EarbudCaseDiffLogic {
 
     /**
-     * Native charging cases broadcast in power-saving bursts (typically ~5s active / ~15s silent = ~20s cycle).
-     * Tolerating 30s of quietness keeps the scanner stably in hardware-offloaded LOW_POWER with zero flapping.
+     * Native charging cases broadcast in power-saving bursts (~5s active / ~15s silent = ~20s cycle).
+     * Tolerating 20s of quietness keeps the scanner stably in hardware-offloaded LOW_POWER during
+     * normal cycles while entering verification immediately if a cycle is missed or the user leaves.
      */
-    const val NATIVE_PULSE_SILENCE_TOLERANCE_MS = 30_000L
+    const val NATIVE_PULSE_SILENCE_TOLERANCE_MS = 20_000L
 
     /**
      * External dedicated BLE beacons advertise continuously (~0.5-1s), so shorter silence windows are safe.
@@ -46,12 +47,11 @@ object EarbudCaseDiffLogic {
     const val BEACON_SILENCE_TOLERANCE_MS = 12_000L
 
     /**
-     * Full-cycle BALANCED verification window (22s) for native pulse-sleeping charging cases.
-     * Because native cases sleep ~15-17s and broadcast ~5s (~20-22s full cycle), a 22s BALANCED window
-     * is mathematically guaranteed to overlap at least one full active broadcast burst (and exits
-     * immediately back to LOW_POWER the instant a packet arrives!).
+     * Full-cycle BALANCED verification window (18s) for native pulse-sleeping charging cases.
+     * Covers a full ~15-17s sleep gap so any in-range case wakes and immediately exits back to LOW_POWER,
+     * while genuine departures alert cleanly in ~38s (20s quiet + 18s verify).
      */
-    const val FULL_CYCLE_VERIFY_PROBE_MS = 22_000L
+    const val FULL_CYCLE_VERIFY_PROBE_MS = 18_000L
 
     /**
      * Short BALANCED confirmation window (6s) for continuous external BLE beacons & weak-RSSI checks.
@@ -64,10 +64,10 @@ object EarbudCaseDiffLogic {
     const val GRACE_TAIL_BOOST_MS = 10_000L
 
     /**
-     * Extra full-cycle confirmation margin (25s) when hardware Significant Motion reports the phone
-     * has remained completely stationary AND the last case signal was strong (>= -68 dBm).
+     * Optional extra confirmation margin (+12s) when hardware Significant Motion gate is explicitly
+     * enabled and reports the phone stayed completely stationary with a strong prior signal (>= -68 dBm).
      */
-    const val STATIONARY_EXTRA_VERIFY_MS = 25_000L
+    const val STATIONARY_EXTRA_VERIFY_MS = 12_000L
     const val STATIONARY_STRONG_RSSI_DBM = -68
 
     /**
@@ -403,8 +403,8 @@ object EarbudCaseDiffLogic {
                 "超 ${silenceToleranceMs / 1000} 秒未收到耳机盒广播"
             }
             val inBoostWindow = if (stationaryGuardActive) {
-                // Probe #1 (0..22s) -> LOW_POWER breather (22..32s) -> Probe #2 (final 15s)
-                verifyElapsedMs < baseProbeMs || (requiredVerifyMs - verifyElapsedMs) <= 15_000L
+                // Probe #1 (0..18s) -> LOW_POWER breather -> final 8s confirmation probe
+                verifyElapsedMs < baseProbeMs || (requiredVerifyMs - verifyElapsedMs) <= 8_000L
             } else {
                 verifyElapsedMs < baseProbeMs
             }
@@ -563,7 +563,7 @@ object EarbudCaseDiffLogic {
                 "超 ${silenceToleranceMs / 1000} 秒未收到合盖耳机盒广播"
             }
             val inBoostWindow = if (stationaryGuardActive) {
-                verifyElapsedMs < baseProbeMs || (requiredVerifyMs - verifyElapsedMs) <= 15_000L
+                verifyElapsedMs < baseProbeMs || (requiredVerifyMs - verifyElapsedMs) <= 8_000L
             } else {
                 verifyElapsedMs < baseProbeMs
             }

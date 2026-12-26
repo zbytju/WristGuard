@@ -104,7 +104,7 @@ class BluetoothRssiMonitor(
         @SuppressLint("MissingPermission")
         override fun onScanResult(callbackType: Int, result: ScanResult) {
             val rawRssi = result.rssi
-            if (rawRssi !in -120..-10) return
+            if (rawRssi !in -120..0) return
             val advAddr = result.device?.address?.uppercase()
             val advName = runCatching {
                 result.scanRecord?.deviceName?.takeIf { it.isNotBlank() }
@@ -227,7 +227,7 @@ class BluetoothRssiMonitor(
         val cb = object : ScanCallback() {
             override fun onScanResult(callbackType: Int, result: ScanResult) {
                 val rssi = result.rssi
-                if (rssi !in -98..-10) return
+                if (rssi !in -98..0) return
                 val addr = result.device?.address?.uppercase() ?: return
                 val rawName = runCatching {
                     result.scanRecord?.deviceName?.takeIf { it.isNotBlank() }
